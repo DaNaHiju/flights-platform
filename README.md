@@ -1,5 +1,70 @@
 # flights-platform
 
+A flight-search app on Kubernetes, delivered via GitOps: every merge to `main` is linted, tested, scanned, built and rolled out by ArgoCD with no manual deploy step.
+
+> **Status:** the active environment is **k3s on a homelab**. An EKS environment was applied and destroyed on 2026-11-17; its run evidence is in [`flights-platform-infra/docs/evidence/`](https://github.com/danahiju/flights-platform-infra/tree/main/docs/evidence).
+
+## How a change reaches the cluster
+
+```mermaid
+flowchart LR
+    push["git push / PR"] --> ci
+
+    subgraph ci["GitHub Actions"]
+        direction TB
+        pf["paths-filter"] --> lint["lint"] --> test["test"] --> trivy["Trivy scan"] --> build["image build"]
+    end
+
+    ci --> ghcr[("GHCR")]
+    ghcr --> app["GitHub App bumps<br/>image tag in manifests repo"]
+    app --> argo["ArgoCD"]
+    argo --> k3s
+
+    subgraph k3s["k3s cluster (Istio, mTLS STRICT)"]
+        direction TB
+        web["flights-web"] --> api["flights-api"]
+        worker["flights-worker<br/>(CronJob)"]
+    end
+
+    k3s -. metrics .-> prom["Prometheus"]
+    k3s -. logs .-> loki["Loki"]
+    k3s -. traces .-> jaeger["Jaeger"]
+    prom --> am["Alertmanager"]
+```
+
+The `ci-ok` check summarizes the pipeline and is the only check the `main` ruleset requires.
+
+## Stack
+
+| Area | Tools |
+|---|---|
+| App | Python 3.12, FastAPI, React + Vite, PostgreSQL, Redis |
+| Flight data | Amadeus Travel Builder APIs behind a `FlightProvider` interface |
+| CI | GitHub Actions, `dorny/paths-filter`, ruff, pytest, Trivy, GHCR |
+| Delivery | Helm, ArgoCD (app-of-apps, self-managed), GitHub App for tag bumps |
+| Platform | k3s, Istio (mTLS STRICT), External Secrets Operator |
+| Observability | Prometheus, Alertmanager, Grafana, Loki, Jaeger, Alloy |
+| Infrastructure | Terraform (EKS, VPC, IAM, ECR, remote state) |
+
+## Engineering highlights
+
+**1. ArgoCD drift caused by Istio's own webhook.** Applications for `istio-base` and `istiod` were permanently `OutOfSync`. istiod (field manager `pilot-discovery`) patches its ValidatingWebhookConfiguration at runtime, injecting the `caBundle` and flipping `failurePolicy` from `Ignore` to `Fail`. Ignoring individual JSON pointers was not enough; the fix is `ignoreDifferences` by field manager (`managedFieldsManagers: [pilot-discovery]`), which needs both `ServerSideApply=true` and `RespectIgnoreDifferences=true`. Otherwise a sync still overwrites those fields with the Git version.
+
+**2. A silent upstream failure that motivated the provider abstraction (historical).** The first data source, `fli`, reverse-engineered an internal Google Flights endpoint and returned `None` instead of failing. The API turned that into an empty `200`, and the worker overwrote `deals:top` with an empty list. The fix made the API raise `ProviderUnavailableError`, answered as `502`, and made the worker keep the last good `deals:top` when a refresh yields nothing. The same failure showed up on EKS (searches from the NAT gateway IP began returning `502`), which pushed the app onto a `FlightProvider` interface and then onto the documented Amadeus API.
+
+**3. Dev dependencies shipped in the runtime image.** Trivy failed `build (api)` with 4 HIGH findings (starlette and black). `black`, `pylint` and `pytest` were in the image because `requirements.txt` mixed runtime and dev packages. The fix split runtime and dev requirements and bumped fastapi and starlette, so the image only carries what it runs.
+
+## Related repositories
+
+| Repo | Contents |
+|---|---|
+| [flights-platform-manifests](https://github.com/danahiju/flights-platform-manifests) | Helm charts, ArgoCD Applications, ExternalSecrets, mesh and observability config (GitOps source of truth) |
+| [flights-platform-infra](https://github.com/danahiju/flights-platform-infra) | Terraform: EKS, VPC, IAM, ECR, remote-state backend, plus EKS run evidence |
+
+---
+
+## Overview
+
 Flight search and booking platform: a FastAPI API, a deals worker and a React
 frontend, with live flight data from the **Amadeus Travel Builder APIs**.
 This repo holds application code, tests, Dockerfiles and CI only.
