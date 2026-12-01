@@ -7,11 +7,11 @@ A flight-search app on Kubernetes, delivered via GitOps: every merge to `main` i
 ## How a change reaches the cluster
 
 ```mermaid
-flowchart LR
+flowchart TB
     push["git push / PR"] --> ci
 
     subgraph ci["GitHub Actions"]
-        direction TB
+        direction LR
         pf["paths-filter"] --> lint["lint"] --> test["test"] --> trivy["Trivy scan"] --> build["image build"]
     end
 
@@ -21,15 +21,20 @@ flowchart LR
     argo --> k3s
 
     subgraph k3s["k3s cluster (Istio, mTLS STRICT)"]
-        direction TB
         web["flights-web"] --> api["flights-api"]
-        worker["flights-worker<br/>(CronJob)"]
+        api --> pg[("PostgreSQL")]
+        api -- "reads deals:top, caches" --> redis[("Redis")]
+        worker["flights-worker<br/>(CronJob)"] -- "writes deals:top" --> redis
     end
+
+    api --> amadeus["Amadeus API<br/>(external)"]
+    worker --> amadeus
 
     k3s -. metrics .-> prom["Prometheus"]
     k3s -. logs .-> loki["Loki"]
     k3s -. traces .-> jaeger["Jaeger"]
     prom --> am["Alertmanager"]
+    prom --> grafana["Grafana"]
 ```
 
 The `ci-ok` check summarizes the pipeline and is the only check the `main` ruleset requires.
@@ -45,6 +50,7 @@ The `ci-ok` check summarizes the pipeline and is the only check the `main` rules
 | Platform | k3s, Istio (mTLS STRICT), External Secrets Operator |
 | Observability | Prometheus, Alertmanager, Grafana, Loki, Jaeger, Alloy |
 | Infrastructure | Terraform (EKS, VPC, IAM, ECR, remote state) |
+| AI integration | Local read-only MCP server exposing flight search as tools (locations, one-way/round-trip, multi-city, deals), used from Claude Code |
 
 ## Engineering highlights
 
