@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "aa3534d3a1663a3e1f3371688155ae0d80f0e777",
+  "release-type": "simple",
+  "include-component-in-tag": true,
+  "separate-pull-requests": true,
+  "bump-minor-pre-major": true,
+  "packages": {
+    "services/api": { "component": "api" },
+    "services/worker": { "component": "worker" },
+    "services/web": { "component": "web" }
+  }
+}

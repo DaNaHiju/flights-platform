@@ -1,0 +1,202 @@
+name: Release
+
+# Semantic versioning per service, driven by Conventional Commits.
+# 1. release-please keeps one release PR open per service with unreleased feat/fix commits.
+# 2. Merging that PR creates the git tag (api-v0.2.0) and the GitHub release.
+# 3. The image CI already built for that commit (sha-<7>) gets the tag vX.Y.Z. No rebuild.
+# 4. A PR in the manifests repo bumps production. Nothing is deployed from here.
+# Staging is not involved: ci.yml keeps handling it.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    # Two merges close together must not edit the same release PR at once.
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    outputs:
+      # JSON list of what was released in this run, e.g.
+      # [{"service":"api","version":"0.2.0","tag":"api-v0.2.0","sha":"<40 hex>"}] or [].
+      releases: ${{ steps.list.outputs.releases }}
+    steps:
+      # An App token, not GITHUB_TOKEN: PRs opened with GITHUB_TOKEN trigger no
+      # workflows, so the release PR would never get the required ci-ok check.
+      - name: Create GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.MANIFESTS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MANIFESTS_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          # release-please tracks the state of its PRs with labels.
+          permission-issues: write
+
+      # Pinned to a commit: this third-party action receives a token with write access.
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # The action names its outputs by path ("services/api--version").
+      # Turn them into a list the next job can use as a matrix.
+      - name: List releases
+        id: list
+        env:
+          OUTPUTS: ${{ toJSON(steps.release.outputs) }}
+        run: |
+          releases=$(jq -c '
+            [ (.paths_released // "[]" | fromjson)[] as $path
+              | { service: ($path | split("/") | last),
+                  version: .[$path + "--version"],
+                  tag:     .[$path + "--tag_name"],
+                  sha:     .[$path + "--sha"] } ]' <<< "$OUTPUTS")
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
+          echo "released: $releases"
+
+  # One leg per released service. If a leg fails, use "Re-run failed jobs":
+  # "Re-run all jobs" runs release-please again, which finds nothing new to release.
+  promote:
+    needs: release-please
+    # An empty matrix is an error in Actions, so skip the whole job instead.
+    if: needs.release-please.outputs.releases != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.release-please.outputs.releases) }}
+    env:
+      IMAGE: ghcr.io/danahiju/flights-${{ matrix.service }}
+      SERVICE: ${{ matrix.service }}
+      VERSION: v${{ matrix.version }}
+      RELEASE_TAG: ${{ matrix.tag }}
+      RELEASE_SHA: ${{ matrix.sha }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # CI builds the release commit at the same time as this workflow runs, so
+      # the image appears a few minutes later. If it never does (CI failed), stop:
+      # a release is only ever an image that passed CI, never a rebuild.
+      - name: Wait for the image CI builds for this commit
+        id: source
+        run: |
+          set -euo pipefail
+          source_tag="sha-${RELEASE_SHA::7}"
+          for attempt in $(seq 1 40); do
+            if digest=$(docker buildx imagetools inspect "$IMAGE:$source_tag" --format '{{.Manifest.Digest}}'); then
+              echo "digest=$digest" >> "$GITHUB_OUTPUT"
+              echo "source_tag=$source_tag" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "$IMAGE:$source_tag not available yet (attempt $attempt of 40)"
+            sleep 30
+          done
+          echo "::error::$IMAGE:$source_tag is missing after 20 minutes. Check the CI run of $RELEASE_SHA, then re-run this job."
+          exit 1
+
+      # --prefer-index=false copies the manifest as it is. By default buildx may
+      # wrap a single-platform image in a new index, which has a different digest.
+      - name: Tag the image with the version
+        env:
+          DIGEST: ${{ steps.source.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          promoted=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')
+          if [ "$promoted" != "$DIGEST" ]; then
+            echo "::error::$IMAGE:$VERSION is $promoted, expected $DIGEST"
+            exit 1
+          fi
+          echo "$IMAGE:$VERSION -> $DIGEST"
+
+      - name: Create GitHub App token for the manifests repo
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.MANIFESTS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MANIFESTS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: flights-platform-manifests
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/flights-platform-manifests
+          ref: main
+          token: ${{ steps.app.outputs.token }}
+
+      # A PR, never a push to main: production changes are reviewed, and ArgoCD
+      # production is synced by hand after the merge.
+      - name: Open the production bump PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+          DIGEST: ${{ steps.source.outputs.digest }}
+          SOURCE_TAG: ${{ steps.source.outputs.source_tag }}
+        run: |
+          set -euo pipefail
+          file="charts/flights-$SERVICE/values-production.yaml"
+          if [ ! -f "$file" ]; then
+            echo "::notice::flights-$SERVICE has no values-production.yaml: image tagged $VERSION, no production PR"
+            exit 0
+          fi
+
+          branch="release/flights-$SERVICE-$VERSION"
+          title="chore(production): bump flights-$SERVICE to $VERSION"
+
+          # A re-run must not open a second PR.
+          existing=$(gh pr list --head "$branch" --state all --json url --jq '.[0].url // empty')
+          if [ -n "$existing" ]; then
+            echo "PR already exists: $existing"
+            exit 0
+          fi
+
+          # The branch can exist without a PR if an earlier run failed between the two.
+          if ! git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            bot_id=$(gh api "/users/${SLUG}[bot]" --jq .id)
+            git config user.name "${SLUG}[bot]"
+            git config user.email "${bot_id}+${SLUG}[bot]@users.noreply.github.com"
+            git switch -c "$branch"
+            # Same edit as the staging bump in ci.yml: only image.tag changes.
+            sed -i -E "/^image:/,/^[^ ]/ s/^(  tag: ).*/\1\"$VERSION\"/" "$file"
+            if [ "$(yq '.image.tag' "$file")" != "$VERSION" ]; then
+              echo "::error::$file: image.tag is not $VERSION after the edit"
+              exit 1
+            fi
+            if git diff --quiet; then
+              echo "$file is already at $VERSION"
+              exit 0
+            fi
+            git commit -am "$title"
+            git push origin "$branch"
+          fi
+
+          body=$(cat <<EOF
+          Release [$RELEASE_TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG).
+
+          - Image: \`ghcr.io/danahiju/flights-$SERVICE:$VERSION\`
+          - Digest: \`$DIGEST\` (same as \`$SOURCE_TAG\`)
+
+          Merging does not deploy: sync flights-$SERVICE-production in ArgoCD by hand.
+          EOF
+          )
+          gh pr create --base main --head "$branch" --title "$title" --body "$body"
