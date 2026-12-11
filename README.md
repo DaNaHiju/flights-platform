@@ -4,6 +4,28 @@ A flight-search app on Kubernetes, delivered via GitOps: every merge to `main` i
 
 > **Status:** the active environment is **k3s on a homelab**. An EKS environment was applied and destroyed on 2026-11-17; its run evidence is in [`flights-platform-infra/docs/evidence/`](https://github.com/danahiju/flights-platform-infra/tree/main/docs/evidence).
 
+## Screenshots
+
+![Brisa flight search results with filters and prices in ILS](docs/images/brisa.png)
+
+*Brisa, the flight-search frontend, on live Amadeus data (prices in ILS).*
+
+![Brisa trip review with two tickets and a separate-bookings warning](docs/images/brisa-review.png)
+
+*Step-by-step multi-city selection with separate-ticket warning.*
+
+![ArgoCD application list with 19 Applications Synced and production OutOfSync](docs/images/argocd.png)
+
+*20 ArgoCD Applications via app-of-apps; production stays OutOfSync by design (manual sync, weekend sync window).*
+
+![Grafana dashboard with request rate, error rate, p95 latency and memory panels](docs/images/grafana.png)
+
+*RED dashboard (rate, errors, p95 latency) from Istio metrics during a load test.*
+
+![GitHub Actions run graph for the CI workflow](docs/images/ci.png)
+
+*Monorepo CI: path filter, matrix build of 3 images, MCP job, GitOps tag bump, single required ci-ok gate.*
+
 ## How a change reaches the cluster
 
 ```mermaid
