@@ -217,12 +217,6 @@ def test_cache_key_includes_provider_and_currency():
     )
 
 
-def test_one_way_offers_are_cached_for_bookings(client, use_provider, fake_redis):
-    use_provider(StubProvider())
-    client.get("/flights/", params=PARAMS)
-    assert "offer:offer-1" in fake_redis.store
-
-
 class DownRedis:
     def get(self, key):
         raise redis.ConnectionError("down")

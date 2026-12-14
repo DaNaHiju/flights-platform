@@ -3,18 +3,11 @@
 Any change to this document must be reflected in the Helm charts (ConfigMap,
 ExternalSecrets, Service, probes) of the manifests repo, and vice versa.
 
-## Scope: bookings are simulated
+## Scope: search only, no booking
 
 The flight data provider sells nothing through this service. Each offer carries
 a `deep_link` to the airline's own booking page, where the real purchase
-happens. `POST /bookings` validates the payload, stores the offer snapshot and
-returns an id: it records intent, it does not buy a ticket.
-
-A real booking would span three systems with independent state — this service,
-an inventory provider and a payment processor — with no transaction spanning
-all three. It would need a hold-charge-confirm sequence with compensating
-actions (a saga) and a status field on the booking. That is deliberately out
-of scope.
+happens. The API has no booking endpoint and stores no passenger data.
 
 ## Provider decision
 
@@ -48,7 +41,7 @@ dependency turns a transient blip into a restart cascade.
 
 `/ready` checks PostgreSQL and Redis. It deliberately does **not** check
 Amadeus: an upstream outage must degrade search to 502/503, not remove every
-pod from the Service (bookings, deals and health would go down with it).
+pod from the Service (deals and health would go down with it).
 
 ### flights-web
 
@@ -84,7 +77,6 @@ The browser never calls Amadeus and never sees the API key.
 | `FLIGHTS_CURRENCY` | ConfigMap | `USD` | |
 | `FLIGHTS_DEFAULT_ORIGIN` | ConfigMap | `TLV` | worker: origin of the deals |
 | `SEARCH_CACHE_TTL` | ConfigMap | 600 | seconds |
-| `OFFER_CACHE_TTL` | ConfigMap | 600 | seconds |
 | `AIRLINES_CACHE_TTL` | ConfigMap | 604800 | seconds (7 days) |
 | `LOCATIONS_CACHE_TTL` | ConfigMap | 86400 | seconds (1 day) |
 | `DEALS_CACHE_TTL` | ConfigMap | 25200 | seconds; must exceed the 6 h CronJob interval |
@@ -140,7 +132,7 @@ GET /metrics  → 200 Prometheus text format
 
 | Field | Type | Notes |
 |---|---|---|
-| `offer_id` | string | stable hash of the itinerary and price; passed back to `POST /bookings` |
+| `offer_id` | string | stable hash of the itinerary and price |
 | `price` | float | total of the whole offer (for a round trip, of the pair) |
 | `currency` | string | ISO 4217 |
 | `duration_minutes` | int | first departure → last arrival, layovers included, computed from the timestamps with their offsets |
@@ -210,8 +202,6 @@ RoundTripOffer: { "price": float,          # one fare for the pair
                   "outbound": FlightOffer,
                   "return": FlightOffer }  # each carries the pair's price
 ```
-
-Round trip offers are not registered for `POST /bookings`.
 
 ### GET /locations
 
@@ -297,54 +287,12 @@ round trip". Same `deals:top` key as before: deals written by an older worker
 have no `return_date` and are one-way deals, still valid until the next run
 replaces them.
 
-### POST /bookings
-
-```
-body: { "offer_id": str,
-        "passenger": { "first_name": str, "last_name": str, "date_of_birth": date },
-        "contact_email": str }
-
-201 → { "booking_id": uuid, "status": "recorded", "snapshot": FlightOffer }
-400 → { "error": "invalid_passenger_data" }
-409 → { "error": "offer_expired" }
-```
-
-The endpoint does not call the provider: it requires the offer to still be in
-`offer:{offer_id}` (written by `GET /flights`). A miss, or an entry cached by an
-older release in another shape, is `409 offer_expired`.
-
-### GET /bookings/{booking_id}
-
-```
-200 → Booking
-404 → { "error": "booking_not_found" }
-```
-
 ---
 
 ## 4. Data model
 
-Only bookings are persisted. Flight data is never replicated into PostgreSQL.
-
-```sql
-CREATE TABLE bookings (
-    id              UUID PRIMARY KEY,
-    offer_id        TEXT          NOT NULL,
-    offer_snapshot  JSONB         NOT NULL,
-    passenger_name  TEXT          NOT NULL,
-    contact_email   TEXT          NOT NULL,
-    price_amount    NUMERIC(10,2) NOT NULL,
-    price_currency  CHAR(3)       NOT NULL,
-    status          TEXT          NOT NULL DEFAULT 'recorded',
-    created_at      TIMESTAMPTZ   NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_bookings_email ON bookings (contact_email);
-```
-
-`offer_snapshot` stores the offer exactly as `GET /flights` returned it (the
-FlightOffer shape, `deep_link` included), so booking history stays readable
-after the offer is gone upstream. Snapshots written before the Amadeus change
-hold the old fli shape; readers must not assume one shape for every row.
+Nothing is persisted. PostgreSQL holds no application data; `/ready` still
+checks that it is reachable.
 
 ---
 
@@ -353,7 +301,6 @@ hold the old fli shape; readers must not assume one shape for every row.
 | Key | TTL | Written by | Read by |
 |---|---|---|---|
 | `search:{provider}:{origin}:{dest}:{date}:{adults}:{currency}[:rt:{return}]` | `SEARCH_CACHE_TTL` | flights-api | flights-api |
-| `offer:{offer_id}` | `OFFER_CACHE_TTL` | flights-api | flights-api (bookings) |
 | `airline:v2:{code}` | `AIRLINES_CACHE_TTL` | provider (api, worker) | provider |
 | `destination-image:{key}` | `DESTINATION_IMAGE_TTL` (30 d); 7 d when no photo | flights-api | flights-api |
 | `locations:{keyword}` | `LOCATIONS_CACHE_TTL` | provider (api) | provider |
@@ -370,8 +317,7 @@ hold the old fli shape; readers must not assume one shape for every row.
   A Pixabay 429, timeout or error is never cached.
 - Errors and empty results are never cached: a merchant that failed looks like "no offers", and caching that would keep answering "no flights" after the provider recovers.
 - Search, airline and location caches are best-effort: Redis being down turns
-  them into misses (logged), not failures. `offer:*` stays strict: bookings must
-  not silently treat a Redis outage as "offer expired".
+  them into misses (logged), not failures.
 - Retries: one after a 5xx; one inline wait after a 429 only when
   `Retry-After` ≤ 2 s; timeouts are not retried.
 
@@ -382,5 +328,4 @@ hold the old fli shape; readers must not assume one shape for every row.
 - Amadeus quota for the key: confirm the actual rate limit and size the TTLs
   and the typeahead debounce against it.
 - Deep link validity: how long an offer's `deep_link` stays bookable.
-  `OFFER_CACHE_TTL` (10 min) is an assumption.
-- Authentication: none. Bookings are identified by `contact_email` only.
+- Authentication: none.

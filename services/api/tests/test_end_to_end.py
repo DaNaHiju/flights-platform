@@ -27,19 +27,3 @@ def test_repeated_search_costs_one_search_and_one_airline_lookup(client, use_pro
         client.get("/flights/", params=PARAMS)
     assert len(gw.calls(SEARCH)) == 1
     assert len(gw.calls(AIRLINES)) == 1
-
-
-def test_searched_offer_can_be_booked(client, use_provider):
-    use_provider(standard_gateway().provider())
-    offer = client.get("/flights/", params=PARAMS).json()["results"][1]
-
-    response = client.post(
-        "/bookings/",
-        json={
-            "offer_id": offer["offer_id"],
-            "passenger": {"first_name": "Jane", "last_name": "Doe", "date_of_birth": "1990-01-01"},
-            "contact_email": "jane@example.com",
-        },
-    )
-    assert response.status_code == 201
-    assert response.json()["snapshot"]["deep_link"] == offer["deep_link"]

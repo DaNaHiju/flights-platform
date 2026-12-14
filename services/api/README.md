@@ -1,7 +1,7 @@
 # flights-api
 
-FastAPI service behind `flights-web`: flight search, location typeahead, deals,
-destination photos and bookings.
+FastAPI service behind `flights-web`: flight search, location typeahead, deals
+and destination photos.
 
 - Endpoints, schemas and error codes: [docs/api-contract.md](../../docs/api-contract.md)
 - Running locally and tests: [repository README](../../README.md#running-locally)

@@ -12,10 +12,8 @@ the client (Claude) starts it as a child process.
 ## Why it is read-only
 
 Brisa does not sell tickets: each offer carries a `deep_link` to the airline's own
-booking page (see "Scope: bookings are simulated" in
-[docs/api-contract.md](../docs/api-contract.md)). An assistant that can write would be
-able to record bookings with a passenger's personal data on the strength of a
-misunderstood sentence. So the server exposes only searches (`GET`), has no booking tool,
+booking page (see "Scope: search only, no booking" in
+[docs/api-contract.md](../docs/api-contract.md)). An assistant only needs to read, so the server exposes only searches (`GET`), has no booking tool,
 and has no code path that sends anything but `GET`. The user books through the link.
 
 ## Tools

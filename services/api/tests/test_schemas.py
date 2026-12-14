@@ -23,7 +23,7 @@ def test_deal_airport_fields():
 
 
 def test_flight_offer_round_trips_through_json():
-    # What the cache stores is exactly what bookings reads back.
+    # What the cache stores is exactly what a later read parses back.
     offer = make_offer()
     assert FlightOffer.model_validate(offer.model_dump(mode="json")) == offer
 

@@ -118,10 +118,4 @@ def search_flights(
             cache_key, {"cached_at": now, "offers": offers}, ttl=settings.SEARCH_CACHE_TTL
         )
 
-        if not return_date:
-            # Each one-way offer is also cached on its own, so POST /bookings can
-            # look it up by offer_id independently of the search cache's TTL.
-            for offer in offers:
-                try_set_json(f"offer:{offer['offer_id']}", offer, ttl=settings.OFFER_CACHE_TTL)
-
     return {"results": offers, "cached": False, "cached_at": None}
