@@ -22,7 +22,7 @@ os.environ.pop("AMADEUS_API_KEY", None)
 os.environ.pop("PIXABAY_API_KEY", None)
 
 from shared import cache  # noqa: E402
-from app.database import Base, get_db  # noqa: E402
+from app.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from shared.providers import get_provider  # noqa: E402
 
@@ -64,14 +64,6 @@ def fake_redis(monkeypatch):
     fake = FakeRedis()
     monkeypatch.setattr(cache, "redis_client", fake)
     return fake
-
-
-@pytest.fixture(autouse=True)
-def setup_database():
-    """Create tables before each test and drop them after."""
-    Base.metadata.create_all(bind=engine)
-    yield
-    Base.metadata.drop_all(bind=engine)
 
 
 @pytest.fixture

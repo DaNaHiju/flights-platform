@@ -1,7 +1,7 @@
 """Provider-neutral schemas shared by the API and the worker.
 
 Every FlightProvider returns these models, whatever its own wire format. That
-is what makes the provider swappable: the API, the cache, the bookings table
+is what makes the provider swappable: the API, the cache
 and the frontend only ever see the shapes defined here.
 """
 
@@ -57,7 +57,7 @@ class CheckedBag(BaseModel):
 class FlightOffer(BaseModel):
     """One priced itinerary in one direction (one bound)."""
 
-    # Stable id built from the itinerary; POST /bookings looks the offer up by it.
+    # Stable id built from the itinerary.
     offer_id: str
     price: float
     currency: str

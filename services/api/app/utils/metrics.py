@@ -14,8 +14,3 @@ request_duration = Histogram(
     ["method", "endpoint"],
     buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0],
 )
-
-bookings_created = Counter(
-    "bookings_created_total",
-    "Total number of bookings successfully created",
-)

@@ -93,7 +93,7 @@ The `ci-ok` check summarizes the pipeline and is the only check the `main` rules
 
 ## Overview
 
-Flight search and booking platform: a FastAPI API, a deals worker and a React
+Flight search platform: a FastAPI API, a deals worker and a React
 frontend, with live flight data from the **Amadeus Travel Builder APIs**.
 This repo holds application code, tests, Dockerfiles and CI only.
 
@@ -114,9 +114,9 @@ This repo holds application code, tests, Dockerfiles and CI only.
  flights-web  (nginx, React build)
     │  /api/*  →  proxy_pass, prefix stripped
     ▼
- flights-api  (FastAPI) ─────────────── Redis ── search, offer, airline and
+ flights-api  (FastAPI) ─────────────── Redis ── search, airline and
     │   │                                │        location caches
-    │   └── PostgreSQL (bookings)        │
+    │   └── PostgreSQL (readiness only)  │
     │                                    │
     │  X-API-Key: $AMADEUS_API_KEY       │
     ▼                                    │
@@ -182,7 +182,7 @@ shared/                       Code shared by api and worker (imported as shared.
 ├── cache.py                  Redis JSON helpers (strict and best-effort variants)
 └── config.py                 Shared settings, require_env()
 services/
-├── api/                      FastAPI: /flights, /locations, /deals, /bookings, probes, /metrics
+├── api/                      FastAPI: /flights, /locations, /deals, probes, /metrics
 ├── worker/                   refresh_deals: cheapest round trip per popular route → Redis
 └── web/                      React + Vite, served by nginx-unprivileged
 mcp/                          Local MCP server so Claude can search flights through the API (read-only, stdio, no image)
@@ -206,7 +206,7 @@ Nothing outside `shared/providers/` knows which provider is in use:
 - **`FlightProvider`** (`shared/providers/base.py`) is the interface:
   `search_one_way`, `search_round_trip`, `search_locations`.
 - Every provider returns the models in `shared/schemas.py`, never its own wire
-  format. The API, the cache, the bookings table and the frontend only see those.
+  format. The API, the cache and the frontend only see those.
 - Every provider maps its failures onto four errors, and the API maps each one
   to a single HTTP answer (`services/api/app/api/errors.py`):
 
@@ -279,7 +279,6 @@ cached long; prices are live and are cached briefly.
 | Key | Content | TTL (env var, default) | Why |
 |---|---|---|---|
 | `search:{provider}:{o}:{d}:{date}:{adults}:{currency}[:rt:{ret}]` | full search response | `SEARCH_CACHE_TTL`, 600 s | identical searches within 10 min cost no quota |
-| `offer:{offer_id}` | one one-way offer | `OFFER_CACHE_TTL`, 600 s | lets `POST /bookings` find the offer the user saw |
 | `airline:v2:{code}` | Amadeus's raw airline name, formatted on read (`""` for unknown codes) | `AIRLINES_CACHE_TTL`, 7 days | one batched lookup per new code, then free; a display-format fix needs no cache flush |
 | `destination-image:{key}` | a destination photo (bytes, type, credit) or "none" | `DESTINATION_IMAGE_TTL`, 30 days (7 days for "none") | one Pixabay search + download per place; Pixabay requires at least 24 h |
 | `locations:{keyword}` | typeahead results | `LOCATIONS_CACHE_TTL`, 1 day | popular prefixes ("lon", "mad") are answered from Redis |
@@ -348,8 +347,6 @@ cd services/web && npm ci && npm run lint && npm test
 | GET | `/destination-image?city=&country=` | Photo of a place (Pixabay, cached): `{available, url, credit_user, credit_url}` |
 | GET | `/destination-image/file/{key}` | The cached photo's bytes |
 | GET | `/deals?limit=` | Top cached deals from `FLIGHTS_DEFAULT_ORIGIN` |
-| POST | `/bookings` | Record a booking against an offer returned by `/flights` |
-| GET | `/bookings/{id}` | Get a booking |
 
 Full schemas and error codes: [docs/api-contract.md](docs/api-contract.md).
 
@@ -440,10 +437,9 @@ releases get their image tag but no production PR.
   is no shared breaker across pods.
 - **Egress policy**: the mesh allows any outbound host; a `ServiceEntry` for
   `api.amadeus.com` plus `REGISTRY_ONLY` would tighten it.
-- **Booking**: `POST /bookings` records intent only; the real purchase happens
-  on the airline's site through the deep link.
+- **No booking**: Brisa sells nothing; the purchase happens on the airline's
+  site through the deep link.
 
 ### Future work
 
-- **Watchlist**: track a route and notify when its price drops (replaces the
-  simulated bookings flow). Not started.
+- **Watchlist**: track a route and notify when its price drops. Not started.
