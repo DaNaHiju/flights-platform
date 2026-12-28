@@ -2,7 +2,7 @@
 
 PYTHON       := python3
 PIP          := pip3
-IMAGE_TAG    := latest
+IMAGE_TAG    := dev
 COMPOSE      := docker-compose
 API_DIR      := services/api
 WORKER_DIR   := services/worker
@@ -12,18 +12,17 @@ WORKER_IMAGE := flights-worker
 help:
 	@echo "Available targets:"
 	@echo "  install       Install Python dependencies (api + worker)"
-	@echo "  lint          Run black + pylint on api, worker and shared"
+	@echo "  lint          Run ruff on api, worker and shared"
 	@echo "  test          Run pytest with coverage for api and worker"
 	@echo "  build         Build both Docker images"
 	@echo "  run           Start api + worker + postgres + redis with docker-compose"
 	@echo "  stop          Stop docker-compose services"
 
 install:
-	$(PIP) install -r $(API_DIR)/requirements.txt -r $(WORKER_DIR)/requirements.txt
+	$(PIP) install -r $(API_DIR)/requirements-dev.txt -r $(WORKER_DIR)/requirements-dev.txt ruff==0.17.2
 
 lint:
-	black --check --diff $(API_DIR)/app/ $(WORKER_DIR)/worker/ shared/
-	pylint $(API_DIR)/app/ $(WORKER_DIR)/worker/ shared/ --fail-under=7.0
+	ruff check $(API_DIR) $(WORKER_DIR) shared
 
 # One pytest run per service: both have a top-level `tests` package, so they
 # cannot share a session. shared/ coverage is reported in both runs.

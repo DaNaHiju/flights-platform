@@ -25,9 +25,8 @@ and keeps ArgoCD's desired-state repo as the single source of truth.
 Layout:
 - `flights-platform` (this repo) — application code only.
 - `flights-platform-infra` — Terraform: EKS, VPC, IAM, ECR, remote-state backend.
-  Not yet applied against AWS — the backend block in `versions.tf` has
-  placeholders on purpose, filled in once `bootstrap/` is run. Today's active
-  environment is k3s on pop-os, not EKS.
+  Applied and destroyed on 2026-11-17; only `bootstrap/` (state bucket and lock
+  table) is still live. Today's active environment is k3s on pop-os, not EKS.
 - `flights-platform-manifests` — Helm charts, ArgoCD Applications.
 
 This rule (no Terraform/manifests in this repo) holds as of the
