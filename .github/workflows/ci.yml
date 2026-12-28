@@ -1,6 +1,6 @@
 name: CI
 
-# PR: lint + test + build + scan (nothing is pushed).
+# PR: security scans + lint + test + build + image scan (nothing is pushed).
 # main: the same, then push the image to GHCR (homelab) and, when vars.ECR_PUSH == 'true', to ECR
 # (EKS), and bump the tag in the manifests repo. Both registries get the same sha-<7> tag.
 on:
@@ -191,6 +191,50 @@ jobs:
           docker tag "$IMAGE:$TAG" "$ECR_IMAGE:$TAG"
           docker push "$ECR_IMAGE:$TAG"
 
+  # ── Code, history and Dockerfiles ──────────────────────────────────────────
+  # Runs on every change, not only when a service changed: a secret can be
+  # committed in any file. The image itself is scanned in the build job.
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      SEMGREP_VERSION: 1.190.0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history: gitleaks also checks commits whose secret was later deleted.
+          fetch-depth: 0
+
+      # The checksum makes sure the downloaded binary is the one reviewed here.
+      - name: Secret scan (gitleaks)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git "$GITHUB_WORKSPACE" --redact --no-banner --verbose
+
+      # ERROR fails the build. Lower severities are not reported here.
+      - name: SAST (Semgrep)
+        run: |
+          pipx run "semgrep==$SEMGREP_VERSION" scan --metrics=off --error --severity ERROR \
+            --config p/python --config p/typescript --config p/dockerfile \
+            --config p/github-actions --config p/owasp-top-ten
+
+      # Same pinned commit as the image scan in the build job.
+      - name: Dockerfile scan (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
   # ── mcp/: lint + test only ─────────────────────────────────────────────────
   # The Brisa MCP server runs on a developer's machine (stdio), so there is no
   # image to build, scan or deploy: this job is not part of the build matrix.
@@ -219,10 +263,10 @@ jobs:
 
   # ── Point staging at the new images ────────────────────────────────────────
   update-manifests:
-    needs: [changes, build]
+    needs: [changes, build, security]
     # The build job result is "success" only if every matrix leg passed.
     # It is "skipped" when nothing was built, and then there is nothing to bump.
-    if: github.event_name == 'push' && needs.build.result == 'success'
+    if: github.event_name == 'push' && needs.build.result == 'success' && needs.security.result == 'success'
     runs-on: ubuntu-latest
     # The write to the manifests repo uses the GitHub App token, not GITHUB_TOKEN.
     permissions:
@@ -312,7 +356,7 @@ jobs:
   # build is a matrix that is skipped when nothing changed, so it cannot be
   # marked required itself. This job always runs and summarises it.
   ci-ok:
-    needs: [changes, build, mcp]
+    needs: [changes, build, security, mcp]
     if: always()
     runs-on: ubuntu-latest
     steps:
